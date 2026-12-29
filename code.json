@@ -1,0 +1,12 @@
+{
+  "name": "tdm-relay-server",
+  "version": "1.0.0",
+  "description": "WebSocket Relay Server for Godot TDM game using TEAMCODE",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  }
+}
