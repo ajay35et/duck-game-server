@@ -2,8 +2,8 @@ const http = require("http");
 const WebSocket = require("ws");
 
 const PORT = process.env.PORT || 3000;
+const PUBLIC_ROOM_CODE = "ONLINE_PUBLIC";
 
-// HTTP server for Render /health wake-up check
 const server = http.createServer((req, res) => {
   res.setHeader("Access-Control-Allow-Origin", "*");
   if (req.url === "/health" || req.url === "/") {
@@ -26,6 +26,29 @@ function sendJson(ws, obj) {
   }
 }
 
+function leaveCurrentRoom(ws) {
+  const code = ws.roomCode;
+  if (!code || !rooms[code]) return;
+  const room = rooms[code];
+
+  if (ws.isHost) {
+    for (const clientWs of room.clients.values()) {
+      sendJson(clientWs, { type: "host_left" });
+      clientWs.roomCode = null;
+      clientWs.peerId = null;
+      clientWs.isHost = false;
+    }
+    delete rooms[code];
+  } else {
+    room.clients.delete(ws.peerId);
+    sendJson(room.host, { type: "peer_left", peerId: ws.peerId });
+  }
+
+  ws.roomCode = null;
+  ws.peerId = null;
+  ws.isHost = false;
+}
+
 wss.on("connection", (ws) => {
   ws.roomCode = null;
   ws.peerId = null;
@@ -41,17 +64,17 @@ wss.on("connection", (ws) => {
 
     const type = msg.type;
 
-    // 1. Host creates or regenerates a TEAMCODE room
+    // 1. Host creates or regenerates a private TEAMCODE room
     if (type === "host") {
       const code = String(msg.code || "").trim().toUpperCase();
       if (!code) return;
 
-      // Agar pehle se kisi room ka host tha, to purane code ko move kar do
-      if (ws.roomCode && rooms[ws.roomCode] && rooms[ws.roomCode].host === ws) {
+      if (ws.roomCode && rooms[ws.roomCode] && rooms[ws.roomCode].host === ws && ws.roomCode !== PUBLIC_ROOM_CODE) {
         const oldRoom = rooms[ws.roomCode];
         delete rooms[ws.roomCode];
         rooms[code] = oldRoom;
       } else {
+        leaveCurrentRoom(ws);
         rooms[code] = { host: ws, clients: new Map() };
       }
 
@@ -62,7 +85,31 @@ wss.on("connection", (ws) => {
       return;
     }
 
-    // 2. Client joins a TEAMCODE room
+    // 2. Quick Join (bina code ke) -> Auto ONLINE_PUBLIC room
+    if (type === "quick_join") {
+      leaveCurrentRoom(ws);
+
+      if (!rooms[PUBLIC_ROOM_CODE] || !rooms[PUBLIC_ROOM_CODE].host || rooms[PUBLIC_ROOM_CODE].host.readyState !== WebSocket.OPEN) {
+        rooms[PUBLIC_ROOM_CODE] = { host: ws, clients: new Map() };
+        ws.roomCode = PUBLIC_ROOM_CODE;
+        ws.peerId = 1;
+        ws.isHost = true;
+        sendJson(ws, { type: "hosted", code: PUBLIC_ROOM_CODE, isPublic: true });
+      } else {
+        const room = rooms[PUBLIC_ROOM_CODE];
+        const peerId = Math.floor(100000 + Math.random() * 899999);
+        ws.roomCode = PUBLIC_ROOM_CODE;
+        ws.peerId = peerId;
+        ws.isHost = false;
+        room.clients.set(peerId, ws);
+
+        sendJson(ws, { type: "joined", code: PUBLIC_ROOM_CODE, peerId, isPublic: true });
+        sendJson(room.host, { type: "peer_joined", peerId, name: msg.name || "Player" });
+      }
+      return;
+    }
+
+    // 3. Join by specific TEAMCODE
     if (type === "join") {
       const code = String(msg.code || "").trim().toUpperCase();
       const room = rooms[code];
@@ -71,22 +118,24 @@ wss.on("connection", (ws) => {
         return;
       }
 
+      leaveCurrentRoom(ws);
+
       const peerId = Math.floor(100000 + Math.random() * 899999);
       ws.roomCode = code;
       ws.peerId = peerId;
       ws.isHost = false;
       room.clients.set(peerId, ws);
 
-      sendJson(ws, { type: "joined", code, peerId });
+      sendJson(ws, { type: "joined", code, peerId, isPublic: false });
       sendJson(room.host, { type: "peer_joined", peerId, name: msg.name || "Player" });
       return;
     }
 
-    // 3. Relay game data (names, map, start, positions, shoot, kills, kick)
+    // 4. Relay game data
     if (type === "relay") {
       const room = rooms[ws.roomCode];
       if (!room) return;
-      const targetId = msg.to || 0; // 0 = broadcast to everyone else
+      const targetId = msg.to || 0;
 
       const payload = {
         type: "relay",
@@ -108,14 +157,16 @@ wss.on("connection", (ws) => {
       return;
     }
 
-    // 4. Kick a player (Leader only)
+    // 5. Kick a player (Leader only)
     if (type === "kick" && ws.isHost) {
       const room = rooms[ws.roomCode];
       if (!room) return;
       const target = room.clients.get(msg.targetId);
       if (target) {
         sendJson(target, { type: "kicked" });
-        target.close();
+        target.roomCode = null;
+        target.peerId = null;
+        target.isHost = false;
         room.clients.delete(msg.targetId);
       }
       return;
@@ -123,20 +174,7 @@ wss.on("connection", (ws) => {
   });
 
   ws.on("close", () => {
-    const code = ws.roomCode;
-    if (!code || !rooms[code]) return;
-    const room = rooms[code];
-
-    if (ws.isHost) {
-      for (const clientWs of room.clients.values()) {
-        sendJson(clientWs, { type: "host_left" });
-        clientWs.close();
-      }
-      delete rooms[code];
-    } else {
-      room.clients.delete(ws.peerId);
-      sendJson(room.host, { type: "peer_left", peerId: ws.peerId });
-    }
+    leaveCurrentRoom(ws);
   });
 });
 
