@@ -4,6 +4,9 @@ const WebSocket = require("ws");
 const PORT = process.env.PORT || 3000;
 const PUBLIC_ROOM_CODE = "ONLINE_PUBLIC";
 
+// rooms[code] = { host: ws, clients: Map<peerId, ws> }
+const rooms = {};
+
 const server = http.createServer((req, res) => {
   res.setHeader("Access-Control-Allow-Origin", "*");
   if (req.url === "/health" || req.url === "/") {
@@ -16,9 +19,6 @@ const server = http.createServer((req, res) => {
 });
 
 const wss = new WebSocket.Server({ server });
-
-// rooms[code] = { host: ws, clients: Map<peerId, ws> }
-const rooms = {};
 
 function sendJson(ws, obj) {
   if (ws && ws.readyState === WebSocket.OPEN) {
@@ -39,9 +39,11 @@ function leaveCurrentRoom(ws) {
       clientWs.isHost = false;
     }
     delete rooms[code];
+    console.log(`[ROOM CLOSED] ${code}`);
   } else {
     room.clients.delete(ws.peerId);
     sendJson(room.host, { type: "peer_left", peerId: ws.peerId });
+    console.log(`[PEER LEFT] peerId=${ws.peerId} from ${code}`);
   }
 
   ws.roomCode = null;
@@ -69,19 +71,14 @@ wss.on("connection", (ws) => {
       const code = String(msg.code || "").trim().toUpperCase();
       if (!code) return;
 
-      if (ws.roomCode && rooms[ws.roomCode] && rooms[ws.roomCode].host === ws && ws.roomCode !== PUBLIC_ROOM_CODE) {
-        const oldRoom = rooms[ws.roomCode];
-        delete rooms[ws.roomCode];
-        rooms[code] = oldRoom;
-      } else {
-        leaveCurrentRoom(ws);
-        rooms[code] = { host: ws, clients: new Map() };
-      }
+      leaveCurrentRoom(ws);
+      rooms[code] = { host: ws, clients: new Map() };
 
       ws.roomCode = code;
       ws.peerId = 1;
       ws.isHost = true;
       sendJson(ws, { type: "hosted", code });
+      console.log(`[HOSTED] code=${code}`);
       return;
     }
 
@@ -95,6 +92,7 @@ wss.on("connection", (ws) => {
         ws.peerId = 1;
         ws.isHost = true;
         sendJson(ws, { type: "hosted", code: PUBLIC_ROOM_CODE, isPublic: true });
+        console.log(`[PUBLIC HOSTED]`);
       } else {
         const room = rooms[PUBLIC_ROOM_CODE];
         const peerId = Math.floor(100000 + Math.random() * 899999);
@@ -105,6 +103,7 @@ wss.on("connection", (ws) => {
 
         sendJson(ws, { type: "joined", code: PUBLIC_ROOM_CODE, peerId, isPublic: true });
         sendJson(room.host, { type: "peer_joined", peerId, name: msg.name || "Player" });
+        console.log(`[PUBLIC JOINED] peerId=${peerId}`);
       }
       return;
     }
@@ -128,6 +127,7 @@ wss.on("connection", (ws) => {
 
       sendJson(ws, { type: "joined", code, peerId, isPublic: false });
       sendJson(room.host, { type: "peer_joined", peerId, name: msg.name || "Player" });
+      console.log(`[JOINED] code=${code} peerId=${peerId}`);
       return;
     }
 
@@ -136,12 +136,17 @@ wss.on("connection", (ws) => {
       const room = rooms[ws.roomCode];
       if (!room) return;
       const targetId = msg.to || 0;
+      const kind = msg.data && msg.data.kind ? msg.data.kind : "unknown";
 
       const payload = {
         type: "relay",
         from: ws.peerId,
         data: msg.data,
       };
+
+      if (kind === "start") {
+        console.log(`[RELAY START] room=${ws.roomCode} from=${ws.peerId} map=${msg.data.map} clients=${room.clients.size}`);
+      }
 
       if (targetId === 0) {
         if (!ws.isHost) sendJson(room.host, payload);
