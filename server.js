@@ -31,7 +31,7 @@ function leaveCurrentRoom(ws) {
   if (!code || !rooms[code]) return;
   const room = rooms[code];
 
-  if (ws.isHost) {
+  if (ws.isHost && room.host === ws) {
     for (const clientWs of room.clients.values()) {
       sendJson(clientWs, { type: "host_left" });
       clientWs.roomCode = null;
@@ -40,7 +40,7 @@ function leaveCurrentRoom(ws) {
     }
     delete rooms[code];
     console.log(`[ROOM CLOSED] ${code}`);
-  } else {
+  } else if (room.clients.has(ws.peerId)) {
     room.clients.delete(ws.peerId);
     sendJson(room.host, { type: "peer_left", peerId: ws.peerId });
     console.log(`[PEER LEFT] peerId=${ws.peerId} from ${code}`);
@@ -66,13 +66,19 @@ wss.on("connection", (ws) => {
 
     const type = msg.type;
 
-    // 1. Host creates or regenerates a private TEAMCODE room
+    // 1. Host creates or re-registers a private TEAMCODE room
     if (type === "host") {
       const code = String(msg.code || "").trim().toUpperCase();
       if (!code) return;
 
       leaveCurrentRoom(ws);
-      rooms[code] = { host: ws, clients: new Map() };
+
+      const existing = rooms[code];
+      if (existing && existing.clients && existing.clients.size > 0) {
+        existing.host = ws;
+      } else {
+        rooms[code] = { host: ws, clients: new Map() };
+      }
 
       ws.roomCode = code;
       ws.peerId = 1;
@@ -114,6 +120,7 @@ wss.on("connection", (ws) => {
       const room = rooms[code];
       if (!room || !room.host || room.host.readyState !== WebSocket.OPEN) {
         sendJson(ws, { type: "error", message: "TEAMCODE not found!" });
+        console.log(`[JOIN FAILED] code=${code} (not found or host offline)`);
         return;
       }
 
